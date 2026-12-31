@@ -8,6 +8,20 @@
 
 **Full Benchmark**: https://dkaraush.github.io/tinyasr/benchmark.html
 
+## Android app
+
+An offline Persian speech-to-text app is in [`android/`](android/). This initial Android build recognizes Persian only. It bundles the Persian ASR model, VAD model, and WebAssembly runtime from this repository; the installed app does not request Internet access. Microphone audio and imported media are processed locally. Microphone access is requested only when recording starts, and imported files are opened through Android's document picker.
+
+The app supports live microphone transcription, recording playback and WAV export, and local audio/video file transcription supported by the device's Android WebView codecs. Transcripts can be saved as plain text (`.txt`), SubRip subtitles (`.srt`), WebVTT subtitles (`.vtt`), or timestamped lyrics (`.lrc`). These are exported as separate files; subtitle tracks are not muxed into the source video.
+
+Build a debug APK with Android SDK 35, JDK 17, and Gradle 8.9:
+
+```sh
+gradle -p android assembleDebug
+```
+
+The APK is written to `android/app/build/outputs/apk/debug/app-debug.apk`. The bundled model makes the APK about 40 MB; building requires the repository's model assets, but the installed app works without a network connection.
+
 <img src="benchmark.svg" width="1160">
 
 ### Features
