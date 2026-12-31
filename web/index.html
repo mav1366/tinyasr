@@ -3,6 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; worker-src 'self' blob:; connect-src 'self'; img-src 'self' data: blob:; media-src 'self' blob: data:; object-src 'none'; base-uri 'none'; form-action 'none'">
 <title>tinyasr on device</title>
 <style>
 :root {
@@ -51,6 +52,13 @@ progress { width: 160px; height: 8px; vertical-align: middle; }
     <label class="file" id="filebtn">Transcribe a file…<input type="file" id="file" accept="audio/*,video/*" disabled></label>
     <button id="clear" disabled>Clear</button>
     <button id="save" hidden>Save audio</button>
+    <select id="export-format" aria-label="Transcript format">
+      <option value="txt">Plain text (.txt)</option>
+      <option value="srt">SubRip subtitles (.srt)</option>
+      <option value="vtt">WebVTT subtitles (.vtt)</option>
+      <option value="lrc">Timed lyrics (.lrc)</option>
+    </select>
+    <button id="export" disabled>Export transcript</button>
   </div>
   <div id="dl" hidden></div>
   <div id="status">Loading…</div>
@@ -271,6 +279,23 @@ onmessage = async ev => {
 const $ = id => document.getElementById(id);
 const status = s => $("status").innerHTML = s;
 const esc = s => String(s).replace(/[&<>]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c]));
+const ANDROID_OFFLINE = new URLSearchParams(location.search).has("android");
+if (ANDROID_OFFLINE) {
+  document.documentElement.lang = "fa";
+  document.documentElement.dir = "rtl";
+  document.title = "گفتارنگار آفلاین";
+  document.querySelector("h1").textContent = "گفتارنگار آفلاین";
+  document.querySelector(".sub").textContent = "تشخیص گفتار کاملاً روی دستگاه انجام می‌شود؛ هیچ داده‌ای ارسال نمی‌شود.";
+  $("mic").textContent = "● ضبط صدا";
+  $("filebtn").childNodes[0].textContent = "انتخاب فایل صوتی یا ویدیو…";
+  $("clear").textContent = "پاک کردن";
+  $("save").textContent = "ذخیرهٔ صدا";
+  $("export").textContent = "ذخیرهٔ متن";
+  $("export-format").setAttribute("aria-label", "قالب خروجی");
+  $("export-format").innerHTML = '<option value="txt">متن ساده (.txt)</option><option value="srt">زیرنویس SubRip (.srt)</option><option value="vtt">زیرنویس WebVTT (.vtt)</option><option value="lrc">متن زمان‌بندی‌شدهٔ موسیقی (.lrc)</option>';
+  $("status").textContent = "در حال بارگذاری موتور تشخیص گفتار…";
+  $("out").innerHTML = '<span class="empty">متن پیاده‌سازی‌شده اینجا نمایش داده می‌شود. ضبط کنید یا فایل صوتی/ویدیویی انتخاب کنید.</span>';
+}
 
 // models next to the page (repository root: models/); downloaded on first use. They're stored gzip-compressed
 // (name.gz, unpacked here); a plain file of the name is used when there's no .gz. mb: the download (gzip) size
@@ -349,6 +374,11 @@ const MODELS = [
   // Bengali (TZF7, tinyasr 9: Zapformer c6 NO LSTM, dedicated 3.3k h SraVaani+OmiKhan+Gemma4 + native English CS)
   { file: "bn.tzf", name: "Bengali", langs: ["bn"], mb: 34.2 },
 ];
+if (ANDROID_OFFLINE) {
+  MODELS.splice(0, MODELS.length, MODELS.find(m => m.file === "fa.tzf"));
+  $("model").hidden = true;
+  $("lang").hidden = true;
+}
 // fetches name.gz, or name itself when there's no .gz
 async function fetchModelFile(name) {
   const r = await fetch(name + ".gz");
@@ -425,7 +455,7 @@ const langName = l => {
   const name = NAMES[b] || (() => { try { return new Intl.DisplayNames(["en"], { type: "language" }).of(b); } catch { return b; } })();
   return v ? `${name} (${v})` : name;
 };
-const auto = () => $("model").value === "auto";
+const auto = () => !ANDROID_OFFLINE && $("model").value === "auto";
 // the model's own code for a language: tinylid's "uz" → the variant picked for it ("uz-Cyrl"; the model's first by
 // default)
 const CODES = { nn: "no-Nynorsk", kmr: "ku-Kurmanji", ckb: "ku-Sorani" };
@@ -458,7 +488,7 @@ let paras = [[]], frozen = [], openW = [], tail = [];  // frozen words, per reco
 const loaded = {}, loading = {};
 
 function fillLangs() {
-  $("lang").hidden = auto();
+  $("lang").hidden = auto() || ANDROID_OFFLINE;
   if (auto()) return;
   const M = MODELS[+$("model").value], keep = $("lang").value;
   $("lang").innerHTML = M.langs.map(l => `<option value="${l}">${esc(langName(l))}</option>`).join("");
@@ -484,11 +514,11 @@ function engineWorker(id) {
   return w;
 }
 async function boot() {
-  $("model").insertAdjacentHTML("beforeend", `<option value="auto">Auto-detect language</option>`);
+  if (!ANDROID_OFFLINE) $("model").insertAdjacentHTML("beforeend", `<option value="auto">Auto-detect language</option>`);
   for (const [i, M] of MODELS.entries()) $("model").insertAdjacentHTML("beforeend", `<option value="${i}">${esc(M.name)}</option>`);
-  $("model").value = "auto";
+  $("model").value = ANDROID_OFFLINE ? "0" : "auto";
   fillLangs();
-  lidBoot().catch(err => console.warn("tinylid:", err));
+  if (!ANDROID_OFFLINE) lidBoot().catch(err => console.warn("tinylid:", err));
   const [wasm, vad, para, mt] = await Promise.all([
     pick("tinyasr"),
     fetchModelFile(BASE + "silero_vad.onnx").then(r => r.arrayBuffer()).then(gunzip),
@@ -508,16 +538,16 @@ function getModel(i) {
   let done; const p = new Promise(r => done = r); loading[M.file] = { p, done };
   (async () => {
     const dl = $("dl"); dl.hidden = false;
-    const show = (a, b) => dl.innerHTML = `Downloading the ${esc(M.name)} model… <progress value="${a}" max="${b || 1}"></progress> ${(a / 1e6).toFixed(1)} / ${(b / 1e6).toFixed(1)} MB`;
+    const show = (a, b) => dl.innerHTML = `${ANDROID_OFFLINE ? "در حال آماده‌سازی مدل فارسی…" : `Downloading the ${esc(M.name)} model…`} <progress value="${a}" max="${b || 1}"></progress> ${(a / 1e6).toFixed(1)} / ${(b / 1e6).toFixed(1)} MB`;
     try {
       const r = await fetchModelFile(BASE + M.file);
       const total = +r.headers.get("content-length") || M.mb * 1e6, rd = r.body.getReader(), parts = [];
       let got = 0; show(0, total);
       for (;;) { const { done, value } = await rd.read(); if (done) break; parts.push(value); got += value.length; show(got, total); }
-      dl.innerHTML = `Loading the ${esc(M.name)} model…`;
+      dl.innerHTML = ANDROID_OFFLINE ? "در حال بارگذاری مدل فارسی…" : `Loading the ${esc(M.name)} model…`;
       const buf = await gunzip(await new Blob(parts).arrayBuffer());
       worker.postMessage({ type: "model", file: M.file, buf }, [buf]);
-    } catch (err) { dl.innerHTML = `Could not download ${esc(BASE + M.file)}: ${esc(err.message)}`; }
+    } catch (err) { dl.innerHTML = `${ANDROID_OFFLINE ? "بارگذاری مدل ممکن نشد" : `Could not download ${esc(BASE + M.file)}`}: ${esc(err.message)}`; }
   })();
   return p;
 }
@@ -538,7 +568,14 @@ const frozenEl = document.createElement("span"), openEl = document.createElement
 tailEl.className = "tail";
 function show() {
   const out = $("out");
-  if (!frozen.length && !openW.length && !tail.length) { out.innerHTML = '<span class="empty">Transcript appears here. Record, or drop an audio or video file on the page.</span>'; return; }
+  if (!frozen.length && !openW.length && !tail.length) {
+    out.innerHTML = ANDROID_OFFLINE
+      ? '<span class="empty">متن پیاده‌سازی‌شده اینجا نمایش داده می‌شود. ضبط کنید یا فایل صوتی/ویدیویی انتخاب کنید.</span>'
+      : '<span class="empty">Transcript appears here. Record, or drop an audio or video file on the page.</span>';
+    $("export").disabled = true;
+    return;
+  }
+  $("export").disabled = false;
   if (!out.contains(frozenEl)) { out.innerHTML = ""; out.append(frozenEl, openEl, tailEl); }
   openEl.innerHTML = (frozen.length && openW.length && !openW[0].join ? " " : "") + spans(openW);
   tailEl.innerHTML = tail.length ? ((frozen.length || openW.length) && !tail[0].join ? " " : "") + spans(tail) : "";
@@ -556,16 +593,89 @@ function clearText() {
   paras = [[]]; paraSrc = [null]; openW = []; tail = []; renderFrozen(); show();
 }
 
+function transcriptGroups() {
+  const groups = [];
+  let offset = 0;
+  for (let pi = 0; pi < paras.length; pi++) {
+    const words = [...paras[pi], ...(pi === paras.length - 1 ? [...openW, ...tail] : [])];
+    let group = null, text = "";
+    const flush = () => {
+      if (group && text.trim()) groups.push({ start: group.start + offset, end: Math.max(group.end + offset, group.start + offset + 0.2), text: text.trim() });
+      group = null; text = "";
+    };
+    for (const w of words) {
+      if (w.text === "\n" || w.text === "\n\n") { flush(); continue; }
+      if (group && (w.start - group.end > 1.5 || text.length > 72)) flush();
+      if (!group) group = { start: w.start, end: w.end };
+      text += (text && !w.join ? " " : "") + w.text;
+      group.end = w.end;
+      if (/[.!?؟۔！？]$/.test(w.text)) flush();
+    }
+    flush();
+    offset += (words.reduce((end, w) => Math.max(end, w.end), 0) || 0) + 0.5;
+  }
+  return groups;
+}
+function timestamp(seconds, decimal) {
+  const ms = Math.max(0, Math.round(seconds * 1000)), h = Math.floor(ms / 3600000);
+  const m = Math.floor(ms / 60000) % 60, s = Math.floor(ms / 1000) % 60, f = ms % 1000;
+  return `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}${decimal}${String(f).padStart(3, "0")}`;
+}
+async function saveBlob(blob, name) {
+  if (!ANDROID_OFFLINE || !window.TinyASR) {
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob); a.download = name; a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    return;
+  }
+  const id = window.TinyASR.beginFile(name, blob.type);
+  if (!id) { status("ساخت فایل برای ذخیره ممکن نشد."); return; }
+  try {
+    const size = 48 * 1024;
+    for (let at = 0; at < blob.size; at += size) {
+      const bytes = new Uint8Array(await blob.slice(at, at + size).arrayBuffer());
+      let binary = "";
+      for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i]);
+      if (!window.TinyASR.appendFile(id, btoa(binary))) throw new Error("خطا در نوشتن فایل");
+    }
+    window.TinyASR.finishFile(id);
+  } catch (err) {
+    window.TinyASR.cancelFile(id);
+    status(esc(err.message));
+  }
+}
+function exportTranscript() {
+  const groups = transcriptGroups(), format = $("export-format").value;
+  if (!groups.length) { status(ANDROID_OFFLINE ? "متنی برای ذخیره وجود ندارد." : "There is no transcript to export."); return; }
+  let content, mime, ext = format;
+  if (format === "srt" || format === "vtt") {
+    const cues = groups.map((g, i) => `${format === "srt" ? `${i + 1}\n` : ""}${timestamp(g.start, format === "srt" ? "," : ".")} --> ${timestamp(g.end, format === "srt" ? "," : ".")}\n${g.text}`);
+    content = (format === "vtt" ? "WEBVTT\n\n" : "") + cues.join("\n\n") + "\n";
+    mime = format === "srt" ? "application/x-subrip" : "text/vtt";
+  } else if (format === "lrc") {
+    content = groups.map(g => {
+      const cs = Math.floor(Math.max(0, g.start) * 100), mm = Math.floor(cs / 6000), ss = Math.floor(cs / 100) % 60;
+      return `[${String(mm).padStart(2, "0")}:${String(ss).padStart(2, "0")}.${String(cs % 100).padStart(2, "0")}]${g.text}`;
+    }).join("\n") + "\n";
+    mime = "text/plain";
+  } else {
+    content = groups.map(g => g.text).join("\n") + "\n";
+    mime = "text/plain";
+  }
+  saveBlob(new Blob([content], { type: `${mime};charset=utf-8` }), `tinyasr-transcript.${ext}`);
+}
+$("export").addEventListener("click", exportTranscript);
+
 let rtfHint = "";
 function onWorker(ev) {
   const m = ev.data;
   if (m.type === "ready") {
     ready = true; ["mic", "model", "lang", "clear", "file"].forEach(id => $(id).disabled = false);
-    status(`Ready${m.threads > 1 ? ` (${m.threads} threads)` : ""}. The speech model downloads when you first use it (about 31 MB).`);
+    status(ANDROID_OFFLINE ? "آماده؛ مدل فارسی همراه برنامه نصب شده است." : `Ready${m.threads > 1 ? ` (${m.threads} threads)` : ""}. The speech model downloads when you first use it (about 31 MB).`);
   } else if (m.type === "loaded") {
     loaded[m.file] = true; $("dl").hidden = true; loading[m.file].done();
   } else if (m.type === "error") {
-    status("Error: " + esc(m.text));
+    status((ANDROID_OFFLINE ? "خطا: " : "Error: ") + esc(m.text));
   } else if (m.type === "events") {
     if (m.reset) { paras[paras.length - 1].length = 0; openW = []; tail = []; renderFrozen(); }  // in place: rec.para stays this array
     for (const e of m.ev) {
@@ -577,9 +687,9 @@ function onWorker(ev) {
     }
     show();
   } else if (m.type === "progress") {
-    status(`Transcribing… <progress value="${m.done}" max="1"></progress> ${(100 * m.done).toFixed(0)}%`);
+    status(`${ANDROID_OFFLINE ? "در حال پیاده‌سازی…" : "Transcribing…"} <progress value="${m.done}" max="1"></progress> ${(100 * m.done).toFixed(0)}%`);
   } else if (m.type === "filedone") {
-    status(`Done (${esc(langName(m.lang))}): ${(1 / m.rtf).toFixed(1)}× faster than real time on this device. Click a word to play from it.`);
+    status(ANDROID_OFFLINE ? "پیاده‌سازی فایل تمام شد." : `Done (${esc(langName(m.lang))}): ${(1 / m.rtf).toFixed(1)}× faster than real time on this device. Click a word to play from it.`);
     busy(false);
   }
 }
@@ -696,9 +806,9 @@ $("mic").onclick = async () => {
     const { stream, ctx } = await openMic(true, onChunk);
     worker.postMessage({ type: "start", file: MODELS[mi].file, lang: code(MODELS[mi].file, startLang || theLang()) });
     recording = { stream, ctx, rec };
-    $("mic").disabled = false; $("mic").textContent = "■ Stop"; $("mic").classList.add("on");
-    status(auto() ? `Listening… (${esc(langName(startLang))}, detecting the language)` : "Listening…");
-  } catch (err) { busy(false); status("Microphone: " + esc(err.message)); }
+    $("mic").disabled = false; $("mic").textContent = ANDROID_OFFLINE ? "■ پایان ضبط" : "■ Stop"; $("mic").classList.add("on");
+    status(ANDROID_OFFLINE ? "در حال گوش‌دادن…" : auto() ? `Listening… (${esc(langName(startLang))}, detecting the language)` : "Listening…");
+  } catch (err) { busy(false); status((ANDROID_OFFLINE ? "میکروفون: " : "Microphone: ") + esc(err.message)); }
 };
 // one detection at a time, at 1, 2 and 5 s of speech (pauses do not count); a sure answer that is not the current language switches
 // (the model downloads if needed; the recording so far is replayed into it)
@@ -785,8 +895,8 @@ function stopMic() {
   closeMic(r);
   if (auto() && r.rec && !r.rec.cleared) finalCheck(r.rec);
   worker.postMessage({ type: "stop" });
-  $("mic").textContent = "● Record"; $("mic").classList.remove("on"); busy(false);
-  status("Stopped.");
+  $("mic").textContent = ANDROID_OFFLINE ? "● ضبط صدا" : "● Record"; $("mic").classList.remove("on"); busy(false);
+  status(ANDROID_OFFLINE ? "ضبط متوقف شد." : "Stopped.");
   $("save").hidden = !recAudio.length;
   // the recording becomes playable: click a word to hear it from there, words light up as it plays
   const pi = r.rec ? paras.indexOf(r.rec.para) : -1;
@@ -808,10 +918,8 @@ function wav(chunks) {
   return new Blob([b], { type: "audio/wav" });
 }
 $("save").onclick = () => {
-  const a = document.createElement("a"), d = new Date();
-  a.href = URL.createObjectURL(wav(recAudio));
-  a.download = `tinyasr-${d.toISOString().slice(0, 19).replace(/[T:]/g, "-")}.wav`;
-  a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  const d = new Date();
+  saveBlob(wav(recAudio), `tinyasr-${d.toISOString().slice(0, 19).replace(/[T:]/g, "-")}.wav`);
 };
 
 async function transcribeFile(f) {
@@ -825,7 +933,7 @@ async function transcribeFile(f) {
   busy(true);
   try {
     const mi = +$("model").value;
-    status(`Decoding ${esc(f.name)}…`);
+    status(ANDROID_OFFLINE ? `در حال بازکردن ${esc(f.name)}…` : `Decoding ${esc(f.name)}…`);
     const tmp = new AudioContext(), dec = await tmp.decodeAudioData(await f.arrayBuffer()); tmp.close();
     const off = new OfflineAudioContext(1, Math.ceil(dec.duration * 16000), 16000);
     const s = off.createBufferSource(); s.buffer = dec; s.connect(off.destination); s.start();
@@ -854,9 +962,9 @@ async function transcribeFile(f) {
       file = MODELS[mi2].file;
       await getModel(mi2);
     } else await getModel(mi);
-    status("Transcribing…");
+    status(ANDROID_OFFLINE ? "در حال پیاده‌سازی…" : "Transcribing…");
     worker.postMessage({ type: "file", file, x, lang: code(file, L) }, [x.buffer]);
-  } catch (err) { busy(false); status("Could not decode the file: " + esc(err.message)); }
+  } catch (err) { busy(false); status((ANDROID_OFFLINE ? "خواندن فایل ممکن نشد: " : "Could not decode the file: ") + esc(err.message)); }
 }
 $("file").onchange = () => $("file").files[0] && transcribeFile($("file").files[0]);
 document.addEventListener("dragover", ev => ev.preventDefault());
@@ -879,7 +987,7 @@ $("player").addEventListener("timeupdate", () => {
 // threads need the page cross-origin isolated (COOP / COEP headers), which a static host (GitHub Pages) can't send:
 // sw.js adds them to every response; the first visit reloads once it controls the page (once: if isolation still
 // fails, e.g. service workers off, the page runs on one thread)
-if (!self.crossOriginIsolated && window.isSecureContext && "serviceWorker" in navigator) {
+if (!ANDROID_OFFLINE && !self.crossOriginIsolated && window.isSecureContext && "serviceWorker" in navigator) {
   navigator.serviceWorker.register("sw.js").then(() => navigator.serviceWorker.ready).then(() => {
     let tried = false;
     try { tried = sessionStorage.getItem("tinyasr.coi") === "1"; sessionStorage.setItem("tinyasr.coi", "1"); } catch {}
